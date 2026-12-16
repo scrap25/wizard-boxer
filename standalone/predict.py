@@ -377,10 +377,11 @@ def score_neural(texts: list[str], version: str, cache_root: Path, device_arg: s
 
     use_amp = device.type in ("cuda", "mps")
     amp_dtype = torch.float16 if device.type == "cuda" else torch.bfloat16
+    from tqdm import tqdm
     probs: list[float] = []
     with torch.no_grad():
-        for i in range(0, len(norm_texts), 32):
-            enc = tokenizer(norm_texts[i : i + 32], padding=True, truncation=True, max_length=max_len, return_tensors="pt")
+        for i in tqdm(range(0, len(norm_texts), 1), desc='neural windows', unit='window'):
+            enc = tokenizer(norm_texts[i : i + 1], padding=True, truncation=True, max_length=max_len, return_tensors="pt")
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 logits = model(enc["input_ids"].to(device), enc["attention_mask"].to(device))
             probs.extend(float(x) for x in torch.sigmoid(logits.float()).cpu().tolist())
