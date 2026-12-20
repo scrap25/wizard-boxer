@@ -380,7 +380,8 @@ def score_neural(texts: list[str], version: str, cache_root: Path, device_arg: s
     from tqdm import tqdm
     probs: list[float] = []
     with torch.no_grad():
-        for i in tqdm(range(0, len(norm_texts), 1), desc='neural windows', unit='window'):
+        for i in tqdm(range(0, len(norm_texts), 1), desc='neural windows', unit='window',
+                 bar_format='{desc} {bar} {n}/{total}', ascii=' \u2574\u2500'):
             enc = tokenizer(norm_texts[i : i + 1], padding=True, truncation=True, max_length=max_len, return_tensors="pt")
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 logits = model(enc["input_ids"].to(device), enc["attention_mask"].to(device))
