@@ -294,7 +294,7 @@ def resolve_asset(version: str, model_kind: str, asset_kind: str, cache_root: Pa
     return _download_verified(url, ver_cache / fname, sha)
 
 
-def score_bow(texts: list[str], version: str, cache_root: Path) -> tuple[list[float], dict]:
+def score_bow(texts: list[str], version: str, cache_root: Path, explain: bool = False) -> tuple[list[float], dict, list | None]:
     """Score windows with the TF-IDF + L2 Logistic Regression pipeline."""
     import warnings
     import joblib
@@ -310,7 +310,22 @@ def score_bow(texts: list[str], version: str, cache_root: Path) -> tuple[list[fl
         warnings.simplefilter("ignore", InconsistentVersionWarning)
         pipe = joblib.load(model_p)
     probs = [float(x) for x in pipe.predict_proba(norm_texts)[:, 1]]
-    return probs, meta
+    explanations = None
+    if explain:
+        union = pipe.named_steps["features"]
+        coef = pipe.named_steps["clf"].coef_[0]
+        names = []
+        for prefix, vec in union.transformer_list:
+            names.extend(f"{prefix}:{tok}" for tok in vec.get_feature_names_out())
+        explanations = []
+        for row in union.transform(norm_texts):
+            idx, vals = row.indices, row.data * coef[row.indices]
+            order = sorted(range(len(idx)), key=lambda i: vals[i])
+            explanations.append({
+                "ai": [(names[idx[i]], round(float(vals[i]), 3)) for i in order[-8:][::-1] if vals[i] > 0],
+                "human": [(names[idx[i]], round(float(vals[i]), 3)) for i in order[:8] if vals[i] < 0],
+            })
+    return probs, meta, explanations
 
 
 def score_neural(texts: list[str], version: str, cache_root: Path, device_arg: str = "auto") -> tuple[list[float], dict]:
@@ -452,6 +467,7 @@ def main() -> None:
     ap.add_argument("--paper-rule", choices=["k2", "max", "mean"], default="k2",
                     help="Multi-window aggregation: k2 (2nd-highest on 3+ windows, max on 2; default), max, or mean")
     ap.add_argument("--show-windows", action="store_true", help="Print per-window probabilities")
+    ap.add_argument("--explain", action="store_true", help="With BoW, print top features pushing each window toward AI / Human")
     ap.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Directory for cached release weights")
     ap.add_argument("--device", choices=["auto", "mps", "cuda", "cpu"], default="auto")
     ap.add_argument("--json", action="store_true", help="Output JSON")
@@ -483,7 +499,7 @@ def main() -> None:
             ]
 
     if args.model in ("bow", "both"):
-        scores, meta = score_bow(win_texts, version=args.version, cache_root=args.cache_dir)
+        scores, meta, bow_explanations = score_bow(win_texts, version=args.version, cache_root=args.cache_dir, explain=args.explain)
         win_scores["bow"] = scores
         thr = resolve_threshold(meta, args.operating_point, args.threshold)
         preds["bow"] = aggregate_windows(scores, thr, args.paper_rule)
@@ -515,6 +531,10 @@ def main() -> None:
     for name, r in preds.items():
         extra = f"  [flagged {r['flagged_windows']}/{r['n_windows']}, max={r['p_max']:.4f}, mean={r['p_mean']:.4f}]" if r["n_windows"] > 1 else ""
         print(f"  [{name:8s}] P(AI) = {r['p_ai']:.4f}  -> {r['verdict']:5s}  (thr={r['threshold']:.4f}){extra}")
+        if name == "bow" and args.explain and bow_explanations:
+            for idx, ex in enumerate(bow_explanations, 1):
+                print(f"      win {idx} -> AI:    " + ", ".join(f"{n} (+{v})" for n, v in ex["ai"]))
+                print(f"      win {idx} -> Human: " + ", ".join(f"{n} ({v})" for n, v in ex["human"]))
         if args.show_windows and r.get("windows"):
             for idx, w in enumerate(r["windows"], 1):
                 mark = " *" if w["p_ai"] >= r["threshold"] else ""
