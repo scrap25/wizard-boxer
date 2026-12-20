@@ -368,6 +368,10 @@ def score_neural(texts: list[str], version: str, cache_root: Path, device_arg: s
             return self.head(self.dropout(pooled)).squeeze(-1)
 
     tokenizer = AutoTokenizer.from_pretrained(backbone)
+    for idx, ids in enumerate(tokenizer(norm_texts)["input_ids"], 1):
+        if len(ids) > max_len:
+            print(f"warning: window {idx} has {len(ids)} tokens; "
+                  f"truncating to {max_len} ({len(ids) - max_len} dropped)", file=sys.stderr)
     model = BinaryTextDetector()
     sd = {k: v.float() for k, v in load_file(str(weights_p)).items()}
     missing, unexpected = model.load_state_dict(sd, strict=full_ckpt)
