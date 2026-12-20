@@ -432,6 +432,19 @@ def read_input_text(file_path: Path | None, inline_text: str | None) -> str:
     if inline_text is not None:
         return inline_text
     if file_path is not None:
+        suffix = file_path.suffix.lower()
+        if suffix == ".pdf":
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                raise SystemExit("PDF input needs pypdf: pip install pypdf")
+            return "\n".join(page.extract_text() or "" for page in PdfReader(file_path).pages)
+        if suffix == ".docx":
+            try:
+                import docx
+            except ImportError:
+                raise SystemExit("Word input needs python-docx: pip install python-docx")
+            return "\n".join(par.text for par in docx.Document(file_path).paragraphs)
         return file_path.read_text(encoding="utf-8")
     if not sys.stdin.isatty():
         return sys.stdin.read()
@@ -442,7 +455,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Standalone Wizard Boxer AI text detector.")
     ap.add_argument("--version", choices=["v3", "v2", "v1"], default="v3", help="Model release version: v3 (default, v0.3.1), v2 (v0.2.0), or v1 (v0.1.0)")
     ap.add_argument("--model", choices=["neural", "bow", "both"], default="neural", help="Detector to run (default: neural)")
-    ap.add_argument("--file", type=Path, default=None, help="Path to a UTF-8 text file to score")
+    ap.add_argument("--file", type=Path, default=None, help="Path to a .txt, .pdf, or .docx file to score")
     ap.add_argument("--text", type=str, default=None, help="Inline text string to score")
     ap.add_argument("--operating-point", choices=["fpr_0.0001", "fpr_0.001", "fpr_0.01", "thr_0.5"], default="fpr_0.001")
     ap.add_argument("--threshold", type=float, default=None, help="Manual probability threshold override")
