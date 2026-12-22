@@ -1,0 +1,5 @@
+.git
+data
+data-jsonl
+models
+*.md
