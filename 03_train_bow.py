@@ -126,12 +126,13 @@ def evaluate_c(
     X_dev_h,
     X_dev_a,
     dev_y_true: np.ndarray,
+    sample_weight: np.ndarray | None = None,
 ) -> EvalResult:
     """Fit L2 LogisticRegression at one C and score it on the fixed dev holdout."""
     clf = LogisticRegression(
         C=c_val, solver="lbfgs", tol=1e-6, max_iter=2000, random_state=1337
     )
-    clf.fit(X_train, train_y)
+    clf.fit(X_train, train_y, sample_weight=sample_weight)
 
     dev_h_scores = clf.predict_proba(X_dev_h)[:, 1]
     dev_a_scores = clf.predict_proba(X_dev_a)[:, 1]
@@ -164,6 +165,7 @@ def run_grid(
     X_dev_a,
     dev_y_true: np.ndarray,
     cache: dict[float, EvalResult],
+    sample_weight: np.ndarray | None = None,
 ) -> tuple[list[dict], float]:
     """Evaluate a list of C values (reusing cached fits) and return (rows, winner_C)."""
     print(f"{label} over {[round(c, 4) for c in grid]} on dev ({X_dev_h.shape[0]:,} human / {X_dev_a.shape[0]:,} AI):")
@@ -172,7 +174,7 @@ def run_grid(
     for c_val in grid:
         key_c = round(float(c_val), 6)
         if key_c not in cache:
-            cache[key_c] = evaluate_c(c_val, X_train, train_y, X_dev_h, X_dev_a, dev_y_true)
+            cache[key_c] = evaluate_c(c_val, X_train, train_y, X_dev_h, X_dev_a, dev_y_true, sample_weight=sample_weight)
         res = cache[key_c]
         row = res.summary_row
         rows.append(row)
@@ -194,6 +196,7 @@ def tune_C(
     X_dev_h,
     X_dev_a,
     dev_y_true: np.ndarray,
+    sample_weight: np.ndarray | None = None,
 ) -> tuple[EvalResult, dict[str, list[dict]]]:
     """Two-round coarse-to-fine C sweep on the fixed dev holdout.
 
@@ -204,7 +207,7 @@ def tune_C(
     grid = sorted(set(coarse_grid))
     cache: dict[float, EvalResult] = {}
 
-    coarse_rows, winner = run_grid("Round 1 (coarse C sweep)", grid, X_train, train_y, X_dev_h, X_dev_a, dev_y_true, cache)
+    coarse_rows, winner = run_grid("Round 1 (coarse C sweep)", grid, X_train, train_y, X_dev_h, X_dev_a, dev_y_true, cache, sample_weight=sample_weight)
 
     if len(grid) >= 2:
         winner_key = cache[round(float(winner), 6)].score_key
@@ -217,7 +220,7 @@ def tune_C(
                 grid.append(next_c)
             else:
                 break
-            extra_rows, _ = run_grid("Round 1 (bracket expansion)", [next_c], X_train, train_y, X_dev_h, X_dev_a, dev_y_true, cache)
+            extra_rows, _ = run_grid("Round 1 (bracket expansion)", [next_c], X_train, train_y, X_dev_h, X_dev_a, dev_y_true, cache, sample_weight=sample_weight)
             coarse_rows.extend(extra_rows)
             next_key = cache[round(float(next_c), 6)].score_key
             if next_key > winner_key:
@@ -240,7 +243,7 @@ def tune_C(
         if fine_grid:
             fine_rows, _ = run_grid(
                 f"Round 2 (fine C sweep, strictly inside {lo:g}..{hi:g})",
-                fine_grid, X_train, train_y, X_dev_h, X_dev_a, dev_y_true, cache,
+                fine_grid, X_train, train_y, X_dev_h, X_dev_a, dev_y_true, cache, sample_weight=sample_weight,
             )
 
     best = max(cache.values(), key=lambda res: res.score_key)
@@ -285,11 +288,12 @@ def main() -> None:
     ap.add_argument("--fine-points", type=int, default=DEFAULT_FINE_POINTS, help="Number of interior points in Round 2 grid")
     ap.add_argument("--C-grid", type=float, nargs="+", default=None, help="Explicit Round 1 C values (overrides --C-min/max/coarse-points)")
     ap.add_argument("--max-word-features", type=int, default=None, help="Optional cap on word TF-IDF vocab size")
+    ap.add_argument("--edit-weight", type=float, default=1.0, help="Sample weight for edit-mode mirrors")
     ap.add_argument("--max-char-features", type=int, default=None, help="Optional cap on char TF-IDF vocab size")
     args = ap.parse_args()
 
     t0 = time.time()
-    train_texts, train_y, _ = load_paired_dataset(
+    train_texts, train_y, train_meta = load_paired_dataset(
         args.train_human, args.train_mirrors, max_pairs=args.max_pairs,
         mask_digits=args.mask_digits, soft_labels=False, min_soft_label=args.min_soft_label,
         collapse_whitespace=args.collapse_whitespace,
@@ -316,7 +320,13 @@ def main() -> None:
     dev_y_true = np.concatenate([np.zeros(X_dev_h.shape[0]), np.ones(X_dev_a.shape[0])])
 
     coarse_grid = args.C_grid if args.C_grid is not None else [float(c) for c in np.geomspace(args.C_min, args.C_max, args.coarse_points)]
-    best, c_sweep = tune_C(coarse_grid, args.fine_points, X_train, train_y, X_dev_h, X_dev_a, dev_y_true)
+    sample_weight = np.array([
+        args.edit_weight if m.get('mode') == 'edit' else 1.0
+        for m in train_meta
+    ])
+    print(f'edit-weight={args.edit_weight}: '
+          f"{int((sample_weight > 1).sum())} edit-pair docs weighted")
+    best, c_sweep = tune_C(coarse_grid, args.fine_points, X_train, train_y, X_dev_h, X_dev_a, dev_y_true, sample_weight=sample_weight)
     pipe = Pipeline([("features", features), ("clf", best.clf)])
 
     top_feats = top_weighted_features(pipe, k=12)
